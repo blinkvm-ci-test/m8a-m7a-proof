@@ -1,5 +1,5 @@
 # 4 vCPU fallback proof: the same three jobs on GitHub's ubuntu-latest (4 vCPU in a public repository) and on a
-# BlinkVM lab label pinned to one instance type. Every upstream project is pinned to a commit and every toolchain to a
+# BlinkVM lab label pinned to one instance type (m8a and m7a on gp3 root, r8a with the production RAM disk). Every upstream project is pinned to a commit and every toolchain to a
 # version. Each job uploads rows.jsonl (one row per timed phase), machine.json and a 5-second disk/memory sample log.
 name: proof
 run-name: proof ${{ inputs.arm }} ${{ inputs.jobs }} ${{ inputs.tag }}
@@ -10,7 +10,7 @@ on:
       arm:
         description: Runner arm
         type: choice
-        options: [github, m8a, m7a]
+        options: [github, m8a, m7a, r8a]
         required: true
       jobs:
         description: Which jobs
@@ -48,7 +48,7 @@ jobs:
   # The six pinned builds of the 4 vCPU scorecard (bench/ci-scorecard/workflow.yml): ripgrep, react.dev, fzf; cold and warm.
   builds:
     if: ${{ inputs.jobs == 'all' || inputs.jobs == 'builds' }}
-    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || (inputs.arm == 'r8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-r8aram"]') || 'ubuntu-latest')) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -116,7 +116,7 @@ jobs:
   # then the builder is emptied and the image is rebuilt from that local layer cache.
   docker:
     if: ${{ inputs.jobs == 'all' || inputs.jobs == 'docker' }}
-    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || (inputs.arm == 'r8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-r8aram"]') || 'ubuntu-latest')) }}
     timeout-minutes: 150
     env:
       DOCKER_BUILD_SUMMARY: "false"
@@ -167,7 +167,7 @@ jobs:
   # Postgres write test with fsync and synchronous commit on, its data folder in the workspace.
   disk:
     if: ${{ inputs.jobs == 'all' || inputs.jobs == 'disk' }}
-    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || (inputs.arm == 'r8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-r8aram"]') || 'ubuntu-latest')) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -217,8 +217,8 @@ jobs:
             -c fsync=on -c synchronous_commit=on -c full_page_writes=on -c shared_buffers=256MB -c max_wal_size=1GB
           for i in $(seq 60); do docker exec pg pg_isready -U postgres -q && break; sleep 1; done
           sleep 2; docker exec pg pg_isready -U postgres
-          $T disk.pg.init -- docker exec pg pgbench -U postgres -i -s 30 postgres
-          $T disk.pg.tpcb -- docker exec pg pgbench -U postgres -c 8 -j 4 -t 4000 -N postgres
+          $T disk.pg.init -- docker exec pg pgbench -U postgres -i -s 100 postgres
+          $T disk.pg.tpcb -- docker exec pg pgbench -U postgres -c 8 -j 4 -t 12500 -N postgres
           docker exec pg psql -U postgres -tAc 'show fsync; show synchronous_commit;'
           docker rm -f pg
       - name: Disk and memory at the end

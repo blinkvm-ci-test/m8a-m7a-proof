@@ -3,8 +3,8 @@
 # and memory sampler (every 5 s, df + free) that runs until the job ends. Nothing here is timed.
 set -uo pipefail
 OUT=$RUNNER_TEMP/proof; mkdir -p "$OUT"
-imds() { local tok; tok=$(curl -s -m 1 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null) || return 0
-  curl -s -m 1 -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$1" 2>/dev/null || true; }
+imds() { local tok; tok=$(curl -sf -m 1 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null) || return 0
+  curl -sf -m 1 -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$1" 2>/dev/null || true; }
 itype=$(imds instance-type); market=$(imds instance-life-cycle); az=$(imds placement/availability-zone)
 ws_src=$(findmnt -n -o SOURCE --target "$GITHUB_WORKSPACE" 2>/dev/null); ws_fs=$(findmnt -n -o FSTYPE --target "$GITHUB_WORKSPACE" 2>/dev/null)
 droot=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)

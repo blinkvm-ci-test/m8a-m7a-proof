@@ -1,0 +1,20 @@
+# Test of direct/runwf.py (the on-machine replay of proof.yml) on GitHub's runner, in a separate work folder.
+name: direct-test
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        default: disk,builds
+      sha:
+        default: c3fd36e3794df3481d5a2083130f90656fb4bbad
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: sudo python3 direct/runwf.py --sha "${{ inputs.sha }}" --arm github --tag t1 --jobs "${{ inputs.jobs }}" --work /home/runner/wftest
+      - if: ${{ always() }}
+        run: sudo cat /var/log/proof/proof.jsonl | cut -c1-400; sudo tail -5 /var/log/proof/*.log | tail -60

@@ -1,0 +1,232 @@
+# 4 vCPU fallback proof: the same three jobs on GitHub's ubuntu-latest (4 vCPU in a public repository) and on a
+# BlinkVM lab label pinned to one instance type. Every upstream project is pinned to a commit and every toolchain to a
+# version. Each job uploads rows.jsonl (one row per timed phase), machine.json and a 5-second disk/memory sample log.
+name: proof
+run-name: proof ${{ inputs.arm }} ${{ inputs.jobs }} ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      arm:
+        description: Runner arm
+        type: choice
+        options: [github, m8a, m7a]
+        required: true
+      jobs:
+        description: Which jobs
+        type: choice
+        options: [all, builds, docker, disk]
+        default: all
+      tag:
+        description: Run tag (e.g. r1)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  PROOF_ARM: ${{ inputs.arm }}
+  NODE_VERSION: "24"
+  RUST_TOOLCHAIN: "1.96.0"
+  # BurntSushi/ripgrep 16.0.0
+  RIPGREP_SHA: 669cb4c755db20b26c3af3d923c042ae224c7496
+  # reactjs/react.dev, main on 2026-12-07
+  REACT_DEV_SHA: 3d9862bce9612a3aefb110d6e1f623e907e8bce2
+  # junegunn/fzf v0.75.0
+  FZF_SHA: c7bf2b8eea25952dd257a466c0afa72faae206fb
+  # PostHog/posthog, the GEO runner bench commit
+  POSTHOG_SHA: ba81ecf8f5bccbaee4ec5a1613780e0acfd7585b
+  # withastro/astro, main on 2026-12-26
+  ASTRO_SHA: 828cedfc8053dff8adc671cd2b62734de5cfa228
+  PG_IMAGE: postgres:17.2-bookworm
+  NEXT_TELEMETRY_DISABLED: "1"
+  ASTRO_TELEMETRY_DISABLED: "1"
+  T: bash ${{ github.workspace }}/bench/t.sh
+
+jobs:
+  # The six pinned builds of the 4 vCPU scorecard (bench/ci-scorecard/workflow.yml): ripgrep, react.dev, fzf; cold and warm.
+  builds:
+    if: ${{ inputs.jobs == 'all' || inputs.jobs == 'builds' }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Machine
+        run: bash bench/meta.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install sysbench
+        run: sudo apt-get update -q && sudo apt-get install -yq sysbench
+      - name: CPU (sysbench)
+        run: sysbench cpu --threads="$(nproc)" --time=10 run | tee "$RUNNER_TEMP/proof/sysbench.txt"
+
+      - name: Rust toolchain and ripgrep sources (not timed)
+        run: |
+          command -v rustup || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          git init -q rg && git -C rg fetch -q --depth 1 https://github.com/BurntSushi/ripgrep "$RIPGREP_SHA" && git -C rg checkout -q FETCH_HEAD
+          cd rg && cargo "+$RUST_TOOLCHAIN" fetch --locked
+      - name: Rust release build, cold
+        run: $T build.rust.cold --cwd rg -- cargo "+$RUST_TOOLCHAIN" build --release --locked --offline
+      - name: Rust release build, warm
+        run: |
+          touch rg/crates/core/main.rs
+          $T build.rust.warm --cwd rg -- cargo "+$RUST_TOOLCHAIN" build --release --locked --offline
+          rm -rf rg
+
+      - name: react.dev sources and dependencies (not timed)
+        run: |
+          git init -q site && git -C site fetch -q --depth 1 https://github.com/reactjs/react.dev "$REACT_DEV_SHA" && git -C site checkout -q FETCH_HEAD
+          corepack enable
+          cd site && yarn install --frozen-lockfile --non-interactive
+      - name: Next.js build, cold
+        run: rm -rf site/.next && $T build.next.cold --cwd site -- ./node_modules/.bin/next build
+      - name: Next.js build, warm
+        run: |
+          $T build.next.warm --cwd site -- ./node_modules/.bin/next build
+          rm -rf site
+
+      - name: fzf sources and base images (not timed)
+        run: |
+          git init -q fzf && git -C fzf fetch -q --depth 1 https://github.com/junegunn/fzf "$FZF_SHA" && git -C fzf checkout -q FETCH_HEAD
+          cp bench/Dockerfile.fzf fzf/Dockerfile.scorecard
+          docker pull -q golang:1.23.4-bookworm && docker pull -q debian:bookworm-slim
+          docker builder prune -af
+      - name: Docker multi-stage build, cold
+        run: $T build.docker.cold -- docker build --progress=plain -f fzf/Dockerfile.scorecard -t ci-scorecard-fzf fzf
+      - name: Docker multi-stage build, warm
+        run: $T build.docker.warm -- docker build --progress=plain --build-arg "BUST=${{ github.run_id }}-warm" -f fzf/Dockerfile.scorecard -t ci-scorecard-fzf fzf
+
+      - name: Disk and memory at the end
+        if: ${{ always() }}
+        run: |
+          df -h; free -m; dmesg 2>/dev/null | grep -i -E 'no space|i/o error|oom' | tail -20 || true
+          grep -rIl 'No space left on device' "$RUNNER_TEMP" 2>/dev/null | head || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: proof-builds-${{ inputs.arm }}
+          path: ${{ runner.temp }}/proof/
+
+  # Docker-heavy: PostHog's multi-stage image (pulls and builds well over 5 GB), cold with a full layer-cache export,
+  # then the builder is emptied and the image is rebuilt from that local layer cache.
+  docker:
+    if: ${{ inputs.jobs == 'all' || inputs.jobs == 'docker' }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    timeout-minutes: 150
+    env:
+      DOCKER_BUILD_SUMMARY: "false"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Machine
+        run: bash bench/meta.sh
+      - name: Make room and pick the layer-cache folder (the filesystem with the most free space)
+        run: |
+          sudo rm -rf /opt/hostedtoolcache /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
+          best="$RUNNER_TEMP"; bestfree=$(df -BG --output=avail "$RUNNER_TEMP" | tail -1 | tr -dc 0-9)
+          if [ -d /mnt ] && sudo mkdir -p /mnt/proof-cache && sudo chown "$(id -u):$(id -g)" /mnt/proof-cache; then
+            f=$(df -BG --output=avail /mnt/proof-cache | tail -1 | tr -dc 0-9)
+            if [ "$(findmnt -n -o SOURCE --target /mnt/proof-cache)" != "$(findmnt -n -o SOURCE --target "$RUNNER_TEMP")" ] && [ "$f" -gt "$bestfree" ]; then best=/mnt/proof-cache; bestfree=$f; fi
+          fi
+          mkdir -p "$best/bk"; echo "CACHE_DIR=$best/bk" >> "$GITHUB_ENV"
+          echo "layer cache in $best ($bestfree G free)"; df -h
+      - name: PostHog sources (not timed)
+        run: |
+          mkdir posthog && cd posthog
+          git init -q
+          git remote add origin https://github.com/PostHog/posthog.git
+          git fetch -q --depth=1 --no-tags origin "$POSTHOG_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$POSTHOG_SHA"
+      - name: Buildx setup
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: PostHog image, cold, exporting the full layer cache
+        run: $T docker.posthog.cold -- docker buildx build --progress=plain --provenance=false --sbom=false --no-cache --output type=cacheonly --cache-to "type=local,dest=$CACHE_DIR,mode=max" posthog
+      - name: Layer cache size
+        run: du -sh "$CACHE_DIR"; df -h
+      - name: Empty the builder (not timed)
+        run: docker buildx prune -af && df -h
+      - name: PostHog image, rebuilt from the local layer cache
+        run: $T docker.posthog.cached -- docker buildx build --progress=plain --provenance=false --sbom=false --output type=cacheonly --cache-from "type=local,src=$CACHE_DIR" posthog
+      - name: Disk and memory at the end
+        if: ${{ always() }}
+        run: |
+          df -h; free -m; dmesg 2>/dev/null | grep -i -E 'no space|i/o error|oom' | tail -20 || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: proof-docker-${{ inputs.arm }}
+          path: ${{ runner.temp }}/proof/
+
+  # Disk-heavy: a large pnpm monorepo install (cold, then relinked from the store), a many-small-files test, and a
+  # Postgres write test with fsync and synchronous commit on, its data folder in the workspace.
+  disk:
+    if: ${{ inputs.jobs == 'all' || inputs.jobs == 'disk' }}
+    runs-on: ${{ inputs.arm == 'm8a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m8agp3"]') || (inputs.arm == 'm7a' && fromJSON('["self-hosted","ondemand","linux-x64-4cpu-m7agp3"]') || 'ubuntu-latest') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Machine
+        run: bash bench/meta.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install fio
+        run: sudo apt-get update -q && sudo apt-get install -yq fio
+      - name: Disk (fio 4K random read and write in the workspace, not part of the verdict)
+        run: |
+          mkdir -p fio
+          fio --name=rr --directory=fio --rw=randread --bs=4k --size=2G --iodepth=32 --ioengine=libaio --direct=1 --runtime=20 --time_based --group_reporting --output-format=json > "$RUNNER_TEMP/proof/fio-randread.json"
+          fio --name=rw --directory=fio --rw=randwrite --bs=4k --size=2G --iodepth=32 --ioengine=libaio --direct=1 --runtime=20 --time_based --group_reporting --output-format=json > "$RUNNER_TEMP/proof/fio-randwrite.json"
+          fio --name=fs --directory=fio --rw=write --bs=4k --size=256M --fsync=1 --ioengine=sync --runtime=20 --time_based --output-format=json > "$RUNNER_TEMP/proof/fio-fsync.json"
+          rm -rf fio
+          python3 -c 'import json,sys
+          for n in ("randread","randwrite","fsync"):
+            j=json.load(open(sys.argv[1]+"/fio-"+n+".json"))["jobs"][0]; side="read" if n=="randread" else "write"
+            print(n, round(j[side]["iops"]), "IOPS")' "$RUNNER_TEMP/proof"
+      - name: astro sources (not timed)
+        run: |
+          git init -q astro && git -C astro fetch -q --depth 1 https://github.com/withastro/astro "$ASTRO_SHA" && git -C astro checkout -q FETCH_HEAD
+          corepack enable
+          cd astro && corepack prepare --activate && pnpm --version
+      - name: pnpm install, cold (store in the workspace)
+        run: $T disk.pnpm.install_cold --cwd astro -- pnpm install --frozen-lockfile --store-dir "$GITHUB_WORKSPACE/.pnpm-store" --config.confirmModulesPurge=false
+      - name: pnpm install, relink every node_modules from the store
+        run: |
+          cd astro && find . -name node_modules -type d -prune -exec rm -rf {} + && cd ..
+          sync && sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+          $T disk.pnpm.install_offline --cwd astro -- pnpm install --frozen-lockfile --offline --store-dir "$GITHUB_WORKSPACE/.pnpm-store" --config.confirmModulesPurge=false
+          echo "files: $(find astro -type f | wc -l)"; du -sh astro "$GITHUB_WORKSPACE/.pnpm-store"
+      - name: Many small files (120,000 files)
+        run: |
+          $T disk.smallfiles.write -- python3 bench/smallfiles.py write "$GITHUB_WORKSPACE/sf"
+          sync && sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+          $T disk.smallfiles.read -- python3 bench/smallfiles.py read "$GITHUB_WORKSPACE/sf"
+          $T disk.smallfiles.rewrite -- python3 bench/smallfiles.py rewrite "$GITHUB_WORKSPACE/sf"
+      - name: Postgres with fsync (image pull not timed)
+        run: |
+          docker pull -q "$PG_IMAGE"
+          mkdir -p "$GITHUB_WORKSPACE/pgdata"
+          docker run -d --name pg -e POSTGRES_PASSWORD=bench -e PGDATA=/var/lib/postgresql/data/pg \
+            -v "$GITHUB_WORKSPACE/pgdata:/var/lib/postgresql/data" "$PG_IMAGE" \
+            -c fsync=on -c synchronous_commit=on -c full_page_writes=on -c shared_buffers=256MB -c max_wal_size=1GB
+          for i in $(seq 60); do docker exec pg pg_isready -U postgres -q && break; sleep 1; done
+          sleep 2; docker exec pg pg_isready -U postgres
+          $T disk.pg.init -- docker exec pg pgbench -U postgres -i -s 30 postgres
+          $T disk.pg.tpcb -- docker exec pg pgbench -U postgres -c 8 -j 4 -t 4000 -N postgres
+          docker exec pg psql -U postgres -tAc 'show fsync; show synchronous_commit;'
+          docker rm -f pg
+      - name: Disk and memory at the end
+        if: ${{ always() }}
+        run: |
+          df -h; free -m; dmesg 2>/dev/null | grep -i -E 'no space|i/o error|oom' | tail -20 || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: proof-disk-${{ inputs.arm }}
+          path: ${{ runner.temp }}/proof/

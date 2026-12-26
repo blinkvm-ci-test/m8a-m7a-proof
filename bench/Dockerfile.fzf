@@ -1,0 +1,16 @@
+# The scorecard's multi-stage Docker build (bench/ci-scorecard/workflow.yml): compile a pinned Go program in one stage
+# and copy the binary onto a slim runtime image. The build context is the program's checkout. BUST changes on the warm
+# build, so only the compile layer re-runs, with the module download layer and the Go build cache kept.
+FROM golang:1.23.4-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+ARG BUST=cold
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    echo "build ${BUST}" && CGO_ENABLED=0 go build -trimpath -o /out/app .
+
+FROM debian:bookworm-slim
+COPY --from=build /out/app /usr/local/bin/app
+RUN ["/usr/local/bin/app", "--version"]
+ENTRYPOINT ["/usr/local/bin/app"]

@@ -17,4 +17,4 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo python3 direct/runwf.py --sha "${{ inputs.sha }}" --arm github --tag t1 --jobs "${{ inputs.jobs }}" --work /home/runner/wftest
       - if: ${{ always() }}
-        run: sudo cat /var/log/proof/proof.jsonl | cut -c1-400; sudo tail -5 /var/log/proof/*.log | tail -60
+        run: sudo cat /var/log/proof/proof.jsonl | cut -c1-400; for f in /var/log/proof/*.log; do echo "== $f"; sudo tail -n 5 "$f"; done

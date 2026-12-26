@@ -172,10 +172,10 @@ def run_job(name, job):
             for fn in ("rows.jsonl",):
                 if os.path.exists(f"{d}/{fn}"):
                     for line in open(f"{d}/{fn}"):
-                        emit("row", job=name, **json.loads(line))
+                        emit("row", **{**json.loads(line), "job": name})
             if os.path.exists(f"{d}/machine.json"):
                 try:
-                    emit("machine", job=name, **json.load(open(f"{d}/machine.json")))
+                    emit("machine", **{**json.load(open(f"{d}/machine.json")), "job": name})
                 except ValueError:
                     emit("machine_raw", job=name, raw=open(f"{d}/machine.json").read()[:600])
             if os.path.exists(f"{d}/samples.txt"):
